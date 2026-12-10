@@ -2,6 +2,8 @@
 
 Preview your Obsidian notes with exact Chromium page breaks before exporting with Obsidian's native **Export to PDF** dialog.
 
+![Native PDF Preview](assets/native_pdf_preview_screenshot_01.png)
+
 ## Features
 
 - **Exact native pagination**: Renders through Chromium's `printToPDF` engine inside an offscreen `<webview>` and displays pages with Obsidian's built-in PDF.js (`loadPdfJs`).
