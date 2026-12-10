@@ -1,0 +1,9 @@
+{
+	"id": "native-pdf-preview",
+	"name": "Native PDF Preview",
+	"version": "1.0.0",
+	"minAppVersion": "1.0.0",
+	"description": "Live native Chromium PDF preview with exact page breaks, theme/snippet/plugin parity, and scroll preservation.",
+	"author": "Grunt",
+	"isDesktopOnly": true
+}
