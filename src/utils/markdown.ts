@@ -715,6 +715,29 @@ function collectReferencedGlobalSvgDefs(
 		.join('\n');
 }
 
+/**
+ * Wrap each top-level markdown block (except `<hr>`) in a plain `<div>` directly under
+ * `.markdown-preview-view`, mirroring Obsidian's native `print()` DOM so `.el-*` and
+ * bare sibling heading-spacing selectors match identically.
+ */
+export function wrapBlocksForPrint(
+	container: HTMLElement,
+	skipFirstTitleElement = false
+): void {
+	const children = Array.from(container.children);
+	const startIndex = skipFirstTitleElement ? 1 : 0;
+
+	for (let i = startIndex; i < children.length; i++) {
+		const child = children[i];
+		if (!child || child.tagName === 'HR') continue;
+		if (child.tagName === 'DIV' && child.attributes.length === 0) continue;
+
+		const wrapper = createDiv();
+		container.replaceChild(wrapper, child);
+		wrapper.appendChild(child);
+	}
+}
+
 export interface RenderedMarkdownResult {
 	sizerHtml: string;
 	globalSvgDefsHtml: string;
@@ -750,7 +773,19 @@ export async function renderMarkdownForPrint(params: {
 	} = params;
 
 	const cache = app.metadataCache.getFileCache(file);
-	const cssClasses = extractCssClasses(cache?.frontmatter);
+	const frontmatterClasses = extractCssClasses(cache?.frontmatter);
+	const vaultWithConfig = app.vault as App['vault'] & {
+		getConfig?: (key: string) => unknown;
+	};
+	const viewClasses = [...frontmatterClasses];
+	if (vaultWithConfig.getConfig?.('rightToLeft') === true) {
+		viewClasses.push('rtl');
+	}
+	if (vaultWithConfig.getConfig?.('propertiesInDocument') !== 'hidden') {
+		viewClasses.push('show-properties');
+	}
+	const cssClasses = Array.from(new Set(viewClasses));
+
 	const cleanMarkdown = stripYamlFrontmatter(
 		rawMarkdown,
 		cache?.frontmatterPosition?.end?.offset
@@ -761,6 +796,8 @@ export async function renderMarkdownForPrint(params: {
 	});
 	liveHostDiv.setCssProps({
 		width: `${printableWidthMm}mm`,
+		'--font-text': 'var(--font-print)',
+		'--file-line-width': '100%',
 	});
 
 	const previewViewDiv = liveHostDiv.createDiv({
@@ -770,29 +807,26 @@ export async function renderMarkdownForPrint(params: {
 			...cssClasses,
 		].join(' '),
 	});
-	const sizerDiv = previewViewDiv.createDiv({
-		cls: 'markdown-preview-sizer markdown-preview-section',
-	});
 
 	try {
 		await MarkdownRenderer.render(
 			app,
 			cleanMarkdown,
-			sizerDiv,
+			previewViewDiv,
 			file.path,
 			renderComp
 		);
 
 		if (includeTitle) {
 			const titleEl = createEl('h1', { text: file.basename });
-			sizerDiv.prepend(titleEl);
+			previewViewDiv.prepend(titleEl);
 		}
 
 		const embeddedFiles = new Set<string>();
 		const ancestors = new Set<string>([file.path]);
 		const hasNestedMarkdown = await resolveEmbedsRecursive(
 			app,
-			sizerDiv,
+			previewViewDiv,
 			file,
 			renderComp,
 			doc,
@@ -804,21 +838,22 @@ export async function renderMarkdownForPrint(params: {
 		);
 
 		if (hasNestedMarkdown) {
-			await waitForDomSettle(sizerDiv, win, 120, 2000, 120);
-			await waitForPendingRenderers(sizerDiv, win, 1500);
+			await waitForDomSettle(previewViewDiv, win, 120, 2000, 120);
+			await waitForPendingRenderers(previewViewDiv, win, 1500);
 		}
-		await inlineImagesAndSvgAssets(sizerDiv, win, assetCache);
+		await inlineImagesAndSvgAssets(previewViewDiv, win, assetCache);
 
 		if (doc.fonts) {
 			await doc.fonts.ready;
 		}
 
-		const cloneSizer = sizerDiv.cloneNode(true) as HTMLElement;
-		snapshotCanvasesOnClone(sizerDiv, cloneSizer);
-		const globalSvgDefsHtml = collectReferencedGlobalSvgDefs(sizerDiv, doc);
+		const clonePreview = previewViewDiv.cloneNode(true) as HTMLElement;
+		snapshotCanvasesOnClone(previewViewDiv, clonePreview);
+		wrapBlocksForPrint(clonePreview, includeTitle);
+		const globalSvgDefsHtml = collectReferencedGlobalSvgDefs(previewViewDiv, doc);
 
 		return {
-			sizerHtml: cloneSizer.innerHTML,
+			sizerHtml: clonePreview.innerHTML,
 			globalSvgDefsHtml,
 			cssClasses,
 			embeddedFiles,

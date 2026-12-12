@@ -45,7 +45,7 @@ export function normalizeBodyClassesForPrint(className: string): string {
 }
 
 /**
- * Preserve Appearance CSS variables on `body` while stripping workspace UI `zoom`.
+ * Preserve Appearance CSS variables on `body` while stripping workspace UI `zoom` and Obsidian window vars.
  */
 export function sanitizeInlineStyleForPrint(
 	styleAttr: string | null | undefined
@@ -54,7 +54,11 @@ export function sanitizeInlineStyleForPrint(
 	return styleAttr
 		.split(';')
 		.map((decl) => decl.trim())
-		.filter((decl) => decl.length > 0 && !/^zoom\s*:/i.test(decl))
+		.filter(
+			(decl) =>
+				decl.length > 0 &&
+				!/^(zoom|--zoom-factor|--keyboard-height)\s*:/i.test(decl)
+		)
 		.join('; ');
 }
 

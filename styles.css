@@ -60,12 +60,27 @@
 	color: var(--text-on-accent);
 }
 
-.native-pdf-preview-label {
+.native-pdf-preview-percent-input {
 	font-size: var(--font-ui-smaller);
-	color: var(--text-muted);
-	min-width: 36px;
+	color: var(--text-normal);
+	width: 44px;
+	height: 24px;
+	padding: 0 4px;
 	text-align: center;
 	font-variant-numeric: tabular-nums;
+	-moz-appearance: textfield;
+}
+
+.native-pdf-preview-percent-input::-webkit-outer-spin-button,
+.native-pdf-preview-percent-input::-webkit-inner-spin-button {
+	-webkit-appearance: none;
+	margin: 0;
+}
+
+.native-pdf-preview-percent-unit {
+	font-size: var(--font-ui-smaller);
+	color: var(--text-muted);
+	margin-inline-end: 2px;
 }
 
 .native-pdf-preview-scroll {
@@ -110,6 +125,13 @@
 	left: -10000px;
 	visibility: hidden;
 	pointer-events: none;
+}
+
+.native-pdf-preview-offscreen-host > .markdown-preview-view {
+	width: 100% !important;
+	max-width: 100% !important;
+	margin: 0 !important;
+	padding: 0 !important;
 }
 
 .native-pdf-preview-webview {
