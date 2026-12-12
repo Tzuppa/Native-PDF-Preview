@@ -22,7 +22,10 @@ import {
 	buildPrintHtmlDocument,
 	printHtmlInHiddenWebview,
 } from '../utils/pdfRenderer';
-import { collectDocumentStylesHtml } from '../utils/styles';
+import {
+	collectDocumentStylesHtmlCached,
+	StylesHtmlCache,
+} from '../utils/styles';
 
 export const VIEW_TYPE_PDF_PREVIEW = 'native-pdf-preview-view';
 
@@ -42,6 +45,7 @@ export class PdfPreviewView extends ItemView {
 	marginSelect!: HTMLSelectElement;
 
 	private pdfjsLib: PdfJsLib | null = null;
+	private pdfJsPromise: Promise<PdfJsLib> | null = null;
 	private isRendering = false;
 	private pendingRender = false;
 	private isClosed = false;
@@ -49,6 +53,7 @@ export class PdfPreviewView extends ItemView {
 	private lastPdfBytes: Uint8Array | null = null;
 	private embeddedFiles = new Set<string>();
 	private assetCache = new Map<string, string>();
+	private stylesCache: StylesHtmlCache | null = null;
 	private liveDraft: { path: string; content: string } | null = null;
 	private debouncedRefreshFn: ReturnType<typeof debounce> | null = null;
 
@@ -88,6 +93,15 @@ export class PdfPreviewView extends ItemView {
 		this.debouncedRefreshFn = null;
 	}
 
+	private async getPdfJs(): Promise<PdfJsLib> {
+		if (this.pdfjsLib) return this.pdfjsLib;
+		if (!this.pdfJsPromise) {
+			this.pdfJsPromise = loadPdfJs() as Promise<PdfJsLib>;
+		}
+		this.pdfjsLib = await this.pdfJsPromise;
+		return this.pdfjsLib;
+	}
+
 	async onOpen(): Promise<void> {
 		this.isClosed = false;
 		const container = this.containerEl.children[1] as HTMLElement;
@@ -100,8 +114,10 @@ export class PdfPreviewView extends ItemView {
 			cls: 'native-pdf-preview-scroll',
 		});
 
-		this.pdfjsLib = (await loadPdfJs()) as PdfJsLib;
-		if (this.isClosed) return;
+		// Preload PDF.js concurrently while markdown & stylesheets render
+		void this.getPdfJs().catch((err) => {
+			console.error('Failed to load PDF.js:', err);
+		});
 
 		this.registerEvents();
 
@@ -275,6 +291,7 @@ export class PdfPreviewView extends ItemView {
 		});
 		refreshBtn.addEventListener('click', () => {
 			this.assetCache.clear();
+			this.stylesCache = null;
 			void this.generatePdfPreview();
 		});
 
@@ -353,6 +370,35 @@ export class PdfPreviewView extends ItemView {
 		);
 
 		this.registerEvent(
+			this.app.vault.on('rename', (file, oldPath) => {
+				this.assetCache.delete(oldPath);
+				if (file.path === this.currentFile?.path) {
+					this.updateHeaderTitle();
+					if (this.plugin.settings.autoRefresh) {
+						this.scheduleRefresh();
+					}
+				} else if (
+					this.plugin.settings.autoRefresh &&
+					this.embeddedFiles.has(oldPath)
+				) {
+					this.scheduleRefresh();
+				}
+			})
+		);
+
+		this.registerEvent(
+			this.app.vault.on('delete', (file) => {
+				this.assetCache.delete(file.path);
+				if (
+					this.plugin.settings.autoRefresh &&
+					this.embeddedFiles.has(file.path)
+				) {
+					this.scheduleRefresh();
+				}
+			})
+		);
+
+		this.registerEvent(
 			this.app.metadataCache.on('changed', (file) => {
 				if (!this.plugin.settings.autoRefresh) return;
 				if (file.path === this.currentFile?.path) {
@@ -364,6 +410,7 @@ export class PdfPreviewView extends ItemView {
 		this.registerEvent(
 			this.app.workspace.on('css-change', () => {
 				this.assetCache.clear();
+				this.stylesCache = null;
 				if (this.currentFile) {
 					this.statusEl.setText('Styles updated, rendering...');
 					this.scheduleRefresh();
@@ -424,7 +471,7 @@ export class PdfPreviewView extends ItemView {
 	}
 
 	private async rerenderCachedPdfPages(): Promise<void> {
-		if (!this.lastPdfBytes || !this.pdfjsLib) {
+		if (!this.lastPdfBytes) {
 			await this.generatePdfPreview();
 			return;
 		}
@@ -437,12 +484,15 @@ export class PdfPreviewView extends ItemView {
 		pdfBytes: Uint8Array,
 		expectedSeq: number
 	): Promise<number> {
-		if (!this.pdfjsLib || this.isClosed) return 0;
+		if (this.isClosed) return 0;
+
+		const pdfjsLib = await this.getPdfJs();
+		if (this.isClosed || expectedSeq !== this.renderSeq) return 0;
 
 		const previousScrollTop = this.scrollContainerEl.scrollTop;
 		const previousScrollLeft = this.scrollContainerEl.scrollLeft;
 
-		const loadingTask = this.pdfjsLib.getDocument({ data: pdfBytes });
+		const loadingTask = pdfjsLib.getDocument({ data: pdfBytes });
 		const pdfDoc: PdfJsDocument = await loadingTask.promise;
 
 		try {
@@ -506,7 +556,7 @@ export class PdfPreviewView extends ItemView {
 	}
 
 	async generatePdfPreview(): Promise<void> {
-		if (!this.currentFile || !this.pdfjsLib || this.isClosed) return;
+		if (!this.currentFile || this.isClosed) return;
 
 		if (this.isRendering) {
 			this.pendingRender = true;
@@ -542,7 +592,7 @@ export class PdfPreviewView extends ItemView {
 					? this.liveDraft.content
 					: await this.app.vault.cachedRead(targetFile);
 
-			const [rendered, stylesHtml] = await Promise.all([
+			const [rendered, stylesResult] = await Promise.all([
 				renderMarkdownForPrint({
 					app: this.app,
 					file: targetFile,
@@ -554,13 +604,19 @@ export class PdfPreviewView extends ItemView {
 					win,
 					assetCache: this.assetCache,
 				}),
-				collectDocumentStylesHtml(doc, win, this.assetCache),
+				collectDocumentStylesHtmlCached(
+					doc,
+					win,
+					this.assetCache,
+					this.stylesCache
+				),
 			]);
 
 			if (this.isClosed || this.currentFile?.path !== targetFile.path) {
 				return;
 			}
 
+			this.stylesCache = stylesResult;
 			this.embeddedFiles = rendered.embeddedFiles;
 
 			const fullHtml = buildPrintHtmlDocument({
@@ -568,7 +624,7 @@ export class PdfPreviewView extends ItemView {
 				htmlStyleAttr: doc.documentElement.getAttribute('style'),
 				bodyClassName: doc.body.className,
 				bodyStyleAttr: doc.body.getAttribute('style'),
-				stylesHtml,
+				stylesHtml: stylesResult.stylesHtml,
 				sizerHtml: rendered.sizerHtml,
 				globalSvgDefsHtml: rendered.globalSvgDefsHtml,
 				noteCssClasses: rendered.cssClasses,
@@ -611,6 +667,8 @@ export class PdfPreviewView extends ItemView {
 	async onClose(): Promise<void> {
 		this.isClosed = true;
 		this.lastPdfBytes = null;
+		this.stylesCache = null;
+		this.pdfJsPromise = null;
 		this.assetCache.clear();
 		this.embeddedFiles.clear();
 		await Promise.resolve();

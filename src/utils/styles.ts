@@ -180,6 +180,7 @@ function serializeStyleSheet(
 
 	const ownerNode = sheet.ownerNode;
 	if (
+		typeof HTMLElement !== 'undefined' &&
 		ownerNode instanceof HTMLElement &&
 		ownerNode.dataset.nativePdfPreview === 'true'
 	) {
@@ -254,6 +255,80 @@ function serializeStyleSheet(
 			mediaText,
 		});
 	}
+}
+
+export interface StylesHtmlCache {
+	fingerprint: string;
+	stylesHtml: string;
+}
+
+const sheetIds = new WeakMap<CSSStyleSheet, number>();
+let nextSheetId = 1;
+
+function getSheetId(sheet: CSSStyleSheet): number {
+	let id = sheetIds.get(sheet);
+	if (id === undefined) {
+		id = nextSheetId++;
+		sheetIds.set(sheet, id);
+	}
+	return id;
+}
+
+/**
+ * Compute a lightweight O(sheets) fingerprint so unchanged CSS can be reused across renders.
+ */
+export function computeStylesFingerprint(doc: Document): string {
+	const allSheets: CSSStyleSheet[] = [
+		...Array.from(doc.styleSheets),
+		...(doc.adoptedStyleSheets ?? []),
+	];
+	const parts: string[] = [];
+
+	for (const sheet of allSheets) {
+		const ownerNode = sheet.ownerNode;
+		if (
+			typeof HTMLElement !== 'undefined' &&
+			ownerNode instanceof HTMLElement &&
+			ownerNode.dataset.nativePdfPreview === 'true'
+		) {
+			continue;
+		}
+		let ruleCount = -1;
+		try {
+			ruleCount = sheet.cssRules.length;
+		} catch {
+			ruleCount = -1;
+		}
+		const ownerKey =
+			typeof HTMLStyleElement !== 'undefined' &&
+			ownerNode instanceof HTMLStyleElement
+				? String(ownerNode.textContent?.length ?? 0)
+				: (sheet.href ?? '');
+		const media = sheet.media?.mediaText ?? '';
+		parts.push(
+			`${getSheetId(sheet)}:${sheet.disabled ? 1 : 0}:${ruleCount}:${media}:${ownerKey}`
+		);
+	}
+
+	return parts.join('|');
+}
+
+/**
+ * Collect all active Obsidian core, theme, snippet, and plugin stylesheets,
+ * reusing a cached result when the stylesheet fingerprint is unchanged.
+ */
+export async function collectDocumentStylesHtmlCached(
+	doc: Document,
+	win: Window,
+	assetCache: Map<string, string>,
+	cache: StylesHtmlCache | null
+): Promise<StylesHtmlCache> {
+	const fingerprint = computeStylesFingerprint(doc);
+	if (cache && cache.fingerprint === fingerprint) {
+		return cache;
+	}
+	const stylesHtml = await collectDocumentStylesHtml(doc, win, assetCache);
+	return { fingerprint, stylesHtml };
 }
 
 /**

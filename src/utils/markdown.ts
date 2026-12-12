@@ -159,11 +159,20 @@ function arrayBufferToBase64(buffer: ArrayBuffer): string {
 	return btoa(binary);
 }
 
+function hasPotentialAsyncElements(container: HTMLElement): boolean {
+	return Boolean(
+		container.querySelector(
+			'.internal-embed, pre.mermaid, [class*="dataview"], [class*="block-language-"], mjx-container'
+		)
+	);
+}
+
 function waitForDomSettle(
 	container: HTMLElement,
 	win: Window,
-	quietPeriodMs = 250,
-	maxWaitMs = 4000
+	quietPeriodMs = 150,
+	maxWaitMs = 4000,
+	mutatedQuietMs = 150
 ): Promise<void> {
 	return new Promise((resolve) => {
 		let quietTimer = 0;
@@ -178,7 +187,7 @@ function waitForDomSettle(
 
 		const observer = new MutationObserver(() => {
 			win.clearTimeout(quietTimer);
-			quietTimer = win.setTimeout(done, quietPeriodMs);
+			quietTimer = win.setTimeout(done, mutatedQuietMs);
 		});
 
 		observer.observe(container, {
@@ -191,6 +200,16 @@ function waitForDomSettle(
 		quietTimer = win.setTimeout(done, quietPeriodMs);
 		maxTimer = win.setTimeout(done, maxWaitMs);
 	});
+}
+
+function waitForAdaptiveDomSettle(
+	container: HTMLElement,
+	win: Window
+): Promise<void> {
+	if (hasPotentialAsyncElements(container)) {
+		return waitForDomSettle(container, win, 150, 4000, 150);
+	}
+	return waitForDomSettle(container, win, 35, 1500, 150);
 }
 
 async function waitForPendingRenderers(
@@ -219,7 +238,7 @@ async function waitForPendingRenderers(
 		if (!pendingMermaid && !pendingExcalidraw && !pendingImages) {
 			return;
 		}
-		await new Promise<void>((r) => win.setTimeout(r, 80));
+		await new Promise<void>((r) => win.setTimeout(r, 40));
 	}
 }
 
@@ -414,15 +433,16 @@ async function resolveEmbedsRecursive(
 	binaryCache: Map<string, string>,
 	ancestors: Set<string>,
 	depth: number
-): Promise<void> {
-	if (depth > MAX_EMBED_DEPTH) return;
+): Promise<boolean> {
+	if (depth > MAX_EMBED_DEPTH) return false;
 
-	await waitForDomSettle(container, win, 250, 4000);
+	await waitForAdaptiveDomSettle(container, win);
 	await waitForPendingRenderers(container, win, 1500);
 
 	const internalEmbeds = Array.from(
 		container.querySelectorAll('.internal-embed')
 	);
+	let renderedMarkdownEmbed = false;
 
 	for (const embed of internalEmbeds) {
 		if (embed.getAttribute('data-pdf-inlined') === 'true') continue;
@@ -527,6 +547,7 @@ async function resolveEmbedsRecursive(
 				renderComp
 			);
 
+			renderedMarkdownEmbed = true;
 			const nextAncestors = new Set(ancestors);
 			nextAncestors.add(cycleKey);
 			await resolveEmbedsRecursive(
@@ -543,6 +564,8 @@ async function resolveEmbedsRecursive(
 			);
 		}
 	}
+
+	return renderedMarkdownEmbed;
 }
 
 async function fetchUrlAsDataUrl(
@@ -767,7 +790,7 @@ export async function renderMarkdownForPrint(params: {
 
 		const embeddedFiles = new Set<string>();
 		const ancestors = new Set<string>([file.path]);
-		await resolveEmbedsRecursive(
+		const hasNestedMarkdown = await resolveEmbedsRecursive(
 			app,
 			sizerDiv,
 			file,
@@ -780,8 +803,10 @@ export async function renderMarkdownForPrint(params: {
 			0
 		);
 
-		await waitForDomSettle(sizerDiv, win, 180, 2000);
-		await waitForPendingRenderers(sizerDiv, win, 1500);
+		if (hasNestedMarkdown) {
+			await waitForDomSettle(sizerDiv, win, 120, 2000, 120);
+			await waitForPendingRenderers(sizerDiv, win, 1500);
+		}
 		await inlineImagesAndSvgAssets(sizerDiv, win, assetCache);
 
 		if (doc.fonts) {
